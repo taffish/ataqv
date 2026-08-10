@@ -1,0 +1,254 @@
+#!/bin/sh
+set -eu
+
+port=8000
+host_port=
+url_host=127.0.0.1
+bind_address=0.0.0.0
+log_file=/tmp/ataqv-viewer.log
+startup_timeout=30
+
+usage() {
+  cat <<'EOF'
+Start an ataqv result viewer as a foreground browser service.
+
+Usage:
+  ataqv-viewer [options] VIEWER_DIRECTORY
+
+Options:
+  -p, --port PORT         Container listen port, default 8000
+  --host-port PORT        Host port printed in the URL, default same as --port
+  --url-host HOST         Host printed in the URL, default 127.0.0.1
+  --bind-address ADDRESS  Service bind address, default 0.0.0.0
+  --log-file FILE         Internal HTTP log, default /tmp/ataqv-viewer.log
+  --startup-timeout N     Readiness timeout in seconds, default 30
+  -h, --help              Show this help
+
+The directory must contain index.html created by mkarv. The helper prints a
+host-side URL, an SSH tunnel example, and a Ctrl-C stop instruction. It does
+not add authentication or TLS. Internal request logs stay in --log-file.
+EOF
+}
+
+need_value() {
+  if [ "$#" -lt 2 ]; then
+    echo "ataqv-viewer: missing value for $1" >&2
+    exit 2
+  fi
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -p|--port)
+      need_value "$@"
+      port="$2"
+      shift 2
+      ;;
+    --host-port)
+      need_value "$@"
+      host_port="$2"
+      shift 2
+      ;;
+    --url-host)
+      need_value "$@"
+      url_host="$2"
+      shift 2
+      ;;
+    --bind-address)
+      need_value "$@"
+      bind_address="$2"
+      shift 2
+      ;;
+    --log-file)
+      need_value "$@"
+      log_file="$2"
+      shift 2
+      ;;
+    --startup-timeout)
+      need_value "$@"
+      startup_timeout="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "ataqv-viewer: unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+if [ "$#" -ne 1 ]; then
+  echo "ataqv-viewer: exactly one VIEWER_DIRECTORY is required" >&2
+  usage >&2
+  exit 2
+fi
+
+viewer_directory="$1"
+
+require_positive_integer() {
+  value="$1"
+  option_name="$2"
+  case "$value" in
+    ''|*[!0-9]*)
+      echo "ataqv-viewer: $option_name must be a positive integer" >&2
+      exit 2
+      ;;
+  esac
+  if [ "$value" -lt 1 ]; then
+    echo "ataqv-viewer: $option_name must be a positive integer" >&2
+    exit 2
+  fi
+}
+
+require_positive_integer "$port" "--port"
+require_positive_integer "$startup_timeout" "--startup-timeout"
+
+if [ "$port" -gt 65535 ]; then
+  echo "ataqv-viewer: --port must be at most 65535" >&2
+  exit 2
+fi
+
+if [ -z "$host_port" ]; then
+  host_port="$port"
+fi
+
+case "$host_port" in
+  ''|*[!0-9]*)
+    echo "ataqv-viewer: --host-port must be a positive integer" >&2
+    exit 2
+    ;;
+esac
+if [ "$host_port" -lt 1 ] || [ "$host_port" -gt 65535 ]; then
+  echo "ataqv-viewer: --host-port must be between 1 and 65535" >&2
+  exit 2
+fi
+
+show_generator_hint() {
+  cat >&2 <<'EOF'
+ataqv-viewer: create the viewer first with:
+  mkarv VIEWER_DIRECTORY METRICS.json[.gz] [...]
+EOF
+}
+
+if [ ! -d "$viewer_directory" ]; then
+  echo "ataqv-viewer: viewer directory does not exist: $viewer_directory" >&2
+  show_generator_hint
+  exit 2
+fi
+if [ ! -s "$viewer_directory/index.html" ]; then
+  echo "ataqv-viewer: viewer directory has no nonempty index.html: $viewer_directory" >&2
+  show_generator_hint
+  exit 2
+fi
+
+server_pid=
+
+cleanup() {
+  trap - INT TERM EXIT
+  if [ -n "${server_pid:-}" ]; then
+    kill "$server_pid" 2>/dev/null || true
+    wait "$server_pid" >/dev/null 2>&1 || true
+    server_pid=
+  fi
+}
+
+on_int() {
+  cleanup
+  exit 130
+}
+
+on_term() {
+  cleanup
+  exit 143
+}
+
+trap on_int INT
+trap on_term TERM
+trap cleanup EXIT
+
+: > "$log_file"
+
+cat <<EOF
+ataqv viewer is starting.
+
+Open this URL after mapping the container port to the host:
+  http://${url_host}:${host_port}/
+
+If this is running on a remote server over SSH, tunnel the host port first:
+  ssh -N -L ${host_port}:127.0.0.1:${host_port} user@server
+
+Then open the same URL in your local browser.
+
+Press Ctrl-C to stop this viewer session.
+Internal HTTP log:
+  ${log_file}
+EOF
+
+PYTHONUNBUFFERED=1 python3 -m http.server "$port" \
+  --bind "$bind_address" \
+  --directory "$viewer_directory" \
+  >"$log_file" 2>&1 &
+server_pid="$!"
+
+case "$bind_address" in
+  0.0.0.0|::)
+    probe_host=127.0.0.1
+    ;;
+  *)
+    probe_host="$bind_address"
+    ;;
+esac
+probe_url="http://${probe_host}:${port}/"
+
+i=0
+while [ "$i" -lt "$startup_timeout" ]; do
+  if ! kill -0 "$server_pid" 2>/dev/null; then
+    echo "ataqv-viewer: HTTP service exited before readiness" >&2
+    tail -n 40 "$log_file" >&2 || true
+    wait "$server_pid" >/dev/null 2>&1 || true
+    server_pid=
+    exit 1
+  fi
+
+  # The Python banner is written only after this child has bound the port.
+  # Requiring it prevents an unrelated service already using the port from
+  # satisfying the HTTP probe.
+  if grep -F "Serving HTTP on " "$log_file" >/dev/null 2>&1 && \
+     ATAQV_VIEWER_PROBE_URL="$probe_url" \
+     ATAQV_VIEWER_INDEX="$viewer_directory/index.html" \
+     python3 -c \
+    'import os, urllib.request; expected = open(os.environ["ATAQV_VIEWER_INDEX"], "rb").read(); response = urllib.request.urlopen(os.environ["ATAQV_VIEWER_PROBE_URL"], timeout=1); assert response.status == 200; assert response.read() == expected' \
+    >/dev/null 2>&1 && kill -0 "$server_pid" 2>/dev/null; then
+    echo
+    echo "ataqv viewer is ready."
+    set +e
+    wait "$server_pid"
+    status="$?"
+    set -e
+    server_pid=
+    trap - EXIT
+    if [ "$status" -ne 0 ]; then
+      echo "ataqv-viewer: HTTP service exited with status $status" >&2
+      tail -n 40 "$log_file" >&2 || true
+    fi
+    exit "$status"
+  fi
+
+  i=$((i + 1))
+  sleep 1
+done
+
+echo "ataqv-viewer: timed out waiting for $probe_url" >&2
+tail -n 40 "$log_file" >&2 || true
+exit 1
