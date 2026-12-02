@@ -1,0 +1,6 @@
+{
+  "artifact": "taf-ataqv-v1.5.0-r1",
+  "schema": "taffish.build/v1",
+  "source_sha256": "0e8f83818eb770209a5be67d161c160ff44573eb6602b0cc235a15ab4a1bd141",
+  "wrapper_sha256": "dcef9fe51f6bf05f74c7ecfdb66db0baf63a16677d51cc6a0c7d6c881dc0d63e"
+}

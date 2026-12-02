@@ -1,87 +1,81 @@
-ataqv 1.3.1-r1
+ataqv 1.5.0-r1
 
-Purpose and modes:
-  CLI/headless: calculate ATAC-seq alignment, peak, fragment-length, and QC.
-  Static viewer: mkarv creates an offline HTML/JS/CSS result directory.
-  Browser service: ataqv-viewer serves that directory over foreground HTTP.
+Purpose:
+  Calculate ATAC-seq BAM QC; generate and view offline interactive reports.
+  No alignment, duplicate marking, peak calling or reference download is done.
 
-Data needed:
-  Production-scale data are not required for a functional test.
-  ataqv requires a valid BAM; a small valid BAM is sufficient for testing.
-  mkarv requires one or more ataqv metrics JSON or JSON.gz files.
-  ataqv-viewer requires a nonempty directory already created by mkarv.
-  If you already have ataqv metrics, start at Step 2.
+Inputs:
+  A coordinate-sorted BAM with matching references and meaningful duplicate flags.
+  Optional BED peaks, TSS and exclusions; TSS requires the adjacent BAM index.
+  mkarv needs bulk/read-group JSON, not single-nucleus tables.
 
-Quick viewer self-test without a user dataset:
+Quick functional demo (no user dataset required):
   taf-ataqv mkarv viewer-demo \
     /opt/ataqv/share/testdata/smoke-basic.ataqv.json.gz
-  Open viewer-demo/index.html, or use Step 3 with viewer-demo.
+  Open viewer-demo/index.html, or serve viewer-demo below.
+  This tiny fixture demonstrates operation, not assay quality.
 
-Step 1 - calculate metrics from a BAM:
+1. Calculate bulk metrics:
   taf-ataqv -- --ignore-read-groups --name sample-1 \
-    --metrics-file sample-1.ataqv.json.gz \
-    human sample-1.markdup.bam > sample-1.ataqv.txt
-  This creates a text summary and a metrics file for mkarv.
+    --metrics-file sample-1.ataqv.json.gz human sample-1.markdup.bam \
+    > sample-1.ataqv.txt
 
-Step 2 - generate the viewer directory:
-  taf-ataqv mkarv --description "'ATAC-seq QC'" \
-    viewer sample-1.ataqv.json.gz sample-2.ataqv.json.gz
-  Multiple metrics files produce a combined multi-sample viewer.
-  Use mkarv --force only to replace an existing viewer directory.
+2. Generate a multi-sample report:
+  taf-ataqv mkarv --description "'ATAC-seq QC'" viewer \
+    sample-1.ataqv.json.gz sample-2.ataqv.json.gz
+  Open viewer/index.html for plots, tables, CSV/Excel and metrics downloads.
+  --force replaces the report but retains a .ataqv-previous-* backup.
+  Invalid input leaves the old report intact. Inspect backups before removal.
 
-Step 3 - view the result:
-  Open viewer/index.html directly, or serve it over Docker:
+3. Optional foreground HTTP service (Docker):
   TAFFISH_DOCKER_RUN_ARGS="-p 127.0.0.1:8765:8000" \
     TAFFISH_CONTAINER_BACKEND=docker \
     taf-ataqv ataqv-viewer --port 8000 --host-port 8765 viewer
-  Open http://127.0.0.1:8765/ and press Ctrl-C to stop.
+  Open http://127.0.0.1:8765/; press Ctrl-C to stop.
+  For Podman, use TAFFISH_PODMAN_RUN_ARGS and backend=podman instead.
+  For Apptainer (host networking):
+  TAFFISH_CONTAINER_BACKEND=apptainer taf-ataqv ataqv-viewer \
+    --bind-address 127.0.0.1 --port 8765 --host-port 8765 viewer
+  Remote tunnel: ssh -N -L 8765:127.0.0.1:8765 user@server
+  No authentication or TLS: keep host listeners on loopback, use SSH remotely.
+  The report must already exist; symlink assets are not served.
+  --log-file FILE creates a new private log; existing paths are refused.
 
-Required ataqv inputs:
-  organism        fly, human, mouse, rat, worm, yeast, or a custom label.
-  alignment-file  BAM with duplicate flags and matching reference names.
-  BAM index        Required when --tss-file enables TSS enrichment.
+Single-nucleus mode:
+  taf-ataqv -- --nucleus-barcode-tag CB human nuclei.markdup.bam
+  Use the actual barcode tag. Version 1.5 writes nuclei.markdup.bam.ataqv.txt.gz
+  automatically. It is TSV, not JSON, and cannot be passed to mkarv.
 
-Optional ataqv inputs:
-  --peak-file FILE               BED peaks; gzip accepted.
-  --tss-file FILE                BED transcription starts; gzip accepted.
-  --excluded-region-file FILE    Repeatable excluded-region BED.
-  --autosomal-reference-file F   One exact BAM autosome name per line.
-  --mitochondrial-reference-name NAME   Override the default chrM name.
+Useful QC options:
+  --peak-file FILE                    BED peaks; gzip accepted.
+  --tss-file FILE                     BED TSS annotations; requires BAM index.
+  --excluded-region-file FILE         Repeatable BED exclusions.
+  --autosomal-reference-file FILE     One exact autosome name per line.
+  --mitochondrial-reference-name NAME  Mitochondrial reference override.
+  --threads N                        TSS enrichment workers.
+  --log-problematic-reads             Sensitive read-level .problems logs.
+  organism: fly, human, mouse, rat, worm, yeast, or a custom label.
 
-Key outputs:
-  standard output          Human-readable QC summary.
-  --metrics-file FILE      Complete JSON; a .gz suffix enables compression.
-  viewer/                  Local HTML, JS, CSS, fonts, tables, and data.
-  *.problems               Optional sensitive read-level problem logs.
-
-Packaged commands:
-  ataqv          Default BAM QC command.
-  mkarv          Generate a static viewer from metrics JSON.
-  srvarv         Raw upstream HTTP helper.
-  ataqv-viewer   Recommended service with host URL, readiness, and cleanup.
+Report resources and recovery:
+  --reference / --peak-reference accept bundled defaults, calculate, or local
+  JSON/UTF-8 CSV/TSV. No database is downloaded. Metric names must be unique.
+  Use writable real directories, not symlink destinations or symlink parents.
+  A busy parent means another generator is active; wait or use another parent.
+  Hard termination may leave .ataqv-stage-* recovery files; inspect before removal.
+  Keep shared BAM/BAI/BED/reference inputs read-only and output paths writable.
 
 Argument handling:
-  Put TAFFISH -- before option-leading arguments for the default ataqv command.
-  Call helpers directly as taf-ataqv mkarv ... or taf-ataqv ataqv-viewer ....
-  For a value containing spaces, pass literal inner quotes as shown above.
+  Put TAFFISH -- before default-command options. Invoke helpers by command name.
+  For spaces, pass literal inner quotes: "'viewer directory'".
+  This example assumes no single quotes inside the value. Keep arbitrary names
+  in metadata rather than interpolating them into shell commands.
 
-Remote access and security:
-  Neither HTTP helper provides authentication or TLS; bind only to loopback.
-  Remote tunnel: ssh -N -L 8765:127.0.0.1:8765 user@server
-  Apptainer shares host networking; bind 127.0.0.1 and choose an available port.
-  Viewer files may expose sample names and project metadata.
-
-Boundaries:
-  Upstream ataqv --help and --version print output but exit 1 in version 1.3.1.
-  Reference names must match the BAM; mark duplicates before meaningful QC.
-  The app does not align reads, mark duplicates, call peaks, or supply databases.
-  Bundled test metrics prove functionality, not assay quality or thresholds.
-
-Wrapper options:
-  taf-ataqv --help       Show this TAFFISH help.
-  taf-ataqv --version    Show TAFFISH wrapper version.
-  taf-ataqv --compile    Print generated wrapper shell code.
-  taf-ataqv -- ARGS      Pass option-leading ARGS to default ataqv.
+Commands:
+  taf-ataqv --help / --version         Successful wrapper introspection.
+  taf-ataqv -- --help                 Upstream QC help (upstream exits 1).
+  taf-ataqv mkarv --help              Static report options.
+  taf-ataqv ataqv-viewer --help        Foreground service options.
+  taf-ataqv srvarv --help             Raw upstream server options.
 
 Detailed documentation: https://github.com/taffish/ataqv
-Upstream manual: https://github.com/ParkerLab/ataqv/blob/1.3.1/README.rst
+Upstream manual: https://github.com/ParkerLab/ataqv/blob/1.5.0/README.rst

@@ -1,0 +1,50 @@
+[package]
+name = "ataqv"
+kind = "tool"
+version = "1.5.0"
+release = 1
+license = "Apache-2.0"
+main = "src/main.taf"
+
+[repository]
+url = "https://github.com/taffish/ataqv"
+
+[command]
+name = "taf-ataqv"
+
+[runtime]
+pipe = true
+command_mode = true
+
+[container]
+image = "ghcr.io/taffish/ataqv:1.5.0-r1"
+dockerfile = "docker/Dockerfile"
+build_platforms = "linux/amd64,linux/arm64"
+
+[meta]
+domain = "bio"
+categories = ["quality-control", "ATAC-seq", "chromatin-accessibility", "visualization"]
+keywords = ["ataqv", "ATAC-seq", "quality control", "BAM", "peaks", "TSS enrichment", "fragment length", "mapping quality", "mkarv", "srvarv", "web viewer"]
+description = "ataqv 1.5.0 for ATAC-seq alignment QC, peak and TSS metrics, and offline interactive result visualization."
+
+[upstream]
+name = "ataqv"
+type = "github"
+repo = "ParkerLab/ataqv"
+homepage = "https://github.com/ParkerLab/ataqv"
+manual = "https://github.com/ParkerLab/ataqv/blob/1.5.0/README.rst"
+release_url = "https://github.com/ParkerLab/ataqv/releases/tag/1.5.0"
+downloads = "https://codeload.github.com/ParkerLab/ataqv/tar.gz/refs/tags/1.5.0"
+version = "1.5.0"
+commit = "9ae28b8f89e2303caab8ad6d28ef2b1887d1e2b6"
+license = "GPL-3.0-or-later"
+citation = "Orchard P et al. Quantification, Dynamic Visualization, and Validation of Bias in ATAC-Seq Data with ataqv. Cell Systems 10(3), 2020."
+doi = "10.1016/j.cels.2020.02.009"
+pmid = "32213349"
+watch = "tags"
+
+[smoke]
+backend = "docker"
+timeout = 180
+exist = ["ataqv", "mkarv", "srvarv", "ataqv-viewer", "python", "python3", "bash", "sh", "grep", "gzip", "find", "ldd", "sha256sum"]
+test = ["python3 -B /opt/ataqv/share/testdata/ataqv-smoke.py identity", "python3 -B /opt/ataqv/share/testdata/ataqv-smoke.py bulk", "python3 -B /opt/ataqv/share/testdata/ataqv-smoke.py tss", "python3 -B /opt/ataqv/share/testdata/ataqv-smoke.py custom", "python3 -B /opt/ataqv/share/testdata/ataqv-smoke.py nucleus", "python3 -B /opt/ataqv/share/testdata/ataqv-smoke.py report", "python3 -B /opt/ataqv/share/testdata/ataqv-smoke.py srvarv", "python3 -B /opt/ataqv/share/testdata/ataqv-smoke.py viewer", "python3 -B /opt/ataqv/share/testdata/ataqv-smoke.py negative", "python3 -B /opt/ataqv/share/testdata/ataqv-smoke.py provenance"]

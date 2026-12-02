@@ -1,14 +1,17 @@
+# Debian's versioned tag and APT repositories can change. Preserve verified old
+# artifacts for recovery; a new base/package set requires the full release gates.
 ARG DEBIAN_IMAGE=debian:12-slim
 
 FROM ${DEBIAN_IMAGE} AS builder
 
-ARG ATAQV_VERSION=1.3.1
-ARG ATAQV_COMMIT=15686234e707c3d779a8e45f39a390c29a8691f5
-ARG ATAQV_SOURCE_SHA256=e286d521919d8117aad8b6aaf91d0539212d8c5fcc1bd33be26d435ef8b58dd3
+ARG ATAQV_VERSION=1.5.0
+ARG ATAQV_COMMIT=9ae28b8f89e2303caab8ad6d28ef2b1887d1e2b6
+ARG ATAQV_SOURCE_SHA256=5debe8e6393dcafa760e2ae4e5d960926df13a9969a714c7b008e0029067f900
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV TERM=dumb
 
+# APT is not an input lock. The final package inventory records what was installed.
 RUN set -eux; \
     apt-get -o Acquire::Retries=5 update; \
     apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
@@ -25,6 +28,10 @@ RUN set -eux; \
       zlib1g-dev; \
     rm -rf /var/lib/apt/lists/*
 
+COPY docker/patch-reports.py docker/ataqv_report_io.py /tmp/taffish-report/
+
+# A fixed tag plus SHA256 identifies these bytes but does not guarantee continued
+# hosting. Retry transport failures; never bypass the checksum or silently retarget.
 RUN set -eux; \
     curl --http1.1 -fSL --retry 5 --retry-delay 2 --retry-all-errors \
       "https://codeload.github.com/ParkerLab/ataqv/tar.gz/refs/tags/${ATAQV_VERSION}" \
@@ -35,14 +42,18 @@ RUN set -eux; \
     tar -xzf "/tmp/ataqv-${ATAQV_VERSION}.tar.gz" \
       -C /tmp/ataqv-source --strip-components=1; \
     test "$(sed -n 's/^VERSION = //p' /tmp/ataqv-source/Makefile)" = "${ATAQV_VERSION}"; \
+    python3 /tmp/taffish-report/patch-reports.py /tmp/ataqv-source /tmp/report-safety.patch; \
     make -C /tmp/ataqv-source -j"$(nproc)"; \
     make -C /tmp/ataqv-source install DESTDIR=/tmp/stage prefix=/opt/ataqv; \
+    install -m 0644 /tmp/taffish-report/ataqv_report_io.py /tmp/stage/opt/ataqv/bin/ataqv_report_io.py; \
     mkdir -p \
       /tmp/stage/opt/ataqv/share/doc/ataqv \
       /tmp/stage/opt/ataqv/share/licenses/ataqv \
       /tmp/stage/opt/ataqv/share/provenance \
       /tmp/stage/opt/ataqv/share/source/ataqv \
       /tmp/stage/opt/ataqv/share/testdata; \
+    install -m 0644 /tmp/report-safety.patch /tmp/taffish-report/patch-reports.py \
+      /tmp/taffish-report/ataqv_report_io.py /tmp/stage/opt/ataqv/share/source/ataqv/; \
     install -m 0644 \
       /tmp/ataqv-source/README.rst \
       /tmp/ataqv-source/MAINTENANCE.rst \
@@ -104,21 +115,22 @@ RUN set -eux; \
       human test.bam \
       > /tmp/ataqv-smoke-summary.txt; \
     python3 -c 'import gzip,json; d=json.load(gzip.open("/tmp/stage/opt/ataqv/share/testdata/smoke-basic.ataqv.json.gz", "rt")); assert len(d) == 1; assert d[0]["metrics"]["total_reads"] == 1040'; \
-    { /tmp/stage/opt/ataqv/bin/ataqv --version 2>&1 || true; } \
-      | grep -Fx "${ATAQV_VERSION}" >/dev/null; \
+    status=0; /tmp/stage/opt/ataqv/bin/ataqv --version > /tmp/version.txt 2>&1 || status=$?; \
+    test "$status" = 1; grep -Fx "${ATAQV_VERSION}" /tmp/version.txt; \
     python3 /tmp/stage/opt/ataqv/bin/mkarv --version \
       | grep -Fx "${ATAQV_VERSION}" >/dev/null
 
 FROM ${DEBIAN_IMAGE}
 
-ARG ATAQV_VERSION=1.3.1
-ARG ATAQV_SOURCE_SHA256=e286d521919d8117aad8b6aaf91d0539212d8c5fcc1bd33be26d435ef8b58dd3
+ARG ATAQV_VERSION=1.5.0
+ARG ATAQV_SOURCE_SHA256=5debe8e6393dcafa760e2ae4e5d960926df13a9969a714c7b008e0029067f900
 
 LABEL maintainer="taffish@163.com"
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV TERM=dumb
 
+# Runtime APT packages remain architecture-specific; revalidate their real closure.
 RUN set -eux; \
     apt-get -o Acquire::Retries=5 update; \
     apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
@@ -133,6 +145,7 @@ RUN set -eux; \
 
 COPY --from=builder /tmp/stage/opt/ataqv /opt/ataqv
 COPY docker/ataqv-viewer /usr/local/bin/ataqv-viewer
+COPY docker/ataqv-smoke.py /opt/ataqv/share/testdata/ataqv-smoke.py
 
 RUN set -eux; \
     chmod 0755 /usr/local/bin/ataqv-viewer; \
@@ -149,7 +162,8 @@ RUN set -eux; \
     command -v srvarv; \
     command -v ataqv-viewer; \
     command -v python; \
-    { ataqv --version 2>&1 || true; } | grep -Fx "${ATAQV_VERSION}" >/dev/null; \
+    status=0; ataqv --version > /tmp/version.txt 2>&1 || status=$?; \
+    test "$status" = 1; grep -Fx "${ATAQV_VERSION}" /tmp/version.txt; rm /tmp/version.txt; \
     mkarv --version | grep -Fx "${ATAQV_VERSION}" >/dev/null; \
     mkarv --help | grep -F "Given one or more ataqv metrics files" >/dev/null; \
     srvarv --help | grep -F "serve an instance of the ataqv web results viewer" >/dev/null; \
